@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+*.pyo
+venv/
+.env
+.venv
+reports/
+*.xml
+!sonar-project.properties
+.terraform/
+*.tfstate
+*.tfstate.backup
+tfplan
+ansible/terraform-outputs.json
+.DS_Store

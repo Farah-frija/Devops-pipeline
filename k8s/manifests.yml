@@ -1,0 +1,117 @@
+# ═══════════════════════════════════════════════════════════════
+#  Manifestes Kubernetes — Référence manuelle
+#  Note : Terraform crée le Deployment et le Service automatiquement.
+#  Ce fichier est la version "kubectl apply" de secours,
+#  et contient en plus le ServiceMonitor pour Prometheus.
+# ═══════════════════════════════════════════════════════════════
+
+---
+# ── Namespace ────────────────────────────────────────────────────
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: devops-tp
+  labels:
+    monitoring: "true"
+
+---
+# ── Deployment ───────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: devops-tp-api
+  namespace: devops-tp
+  labels:
+    app: devops-tp-api
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: devops-tp-api
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app: devops-tp-api
+      annotations:
+        # Prometheus scraping automatique via annotations
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8000"
+        prometheus.io/path: "/metrics"
+    spec:
+      containers:
+        - name: api
+          image: ton-username/devops-tp-api:latest  # Remplacé par Ansible/Jenkins
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 8000
+              name: http
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "256Mi"
+          startupProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            failureThreshold: 30
+            periodSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+
+---
+# ── Service (NodePort pour Minikube) ─────────────────────────────
+apiVersion: v1
+kind: Service
+metadata:
+  name: devops-tp-service
+  namespace: devops-tp
+spec:
+  selector:
+    app: devops-tp-api
+  type: NodePort
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8000
+      nodePort: 30080
+
+---
+# ── ServiceMonitor (Exercice 4 — Prometheus Operator) ───────────
+# Prometheus "scrapera" automatiquement les pods via ce manifest
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: devops-tp-monitor
+  namespace: devops-tp
+  labels:
+    # Ce label doit correspondre au sélecteur de ton Prometheus
+    release: kube-prometheus-stack
+spec:
+  selector:
+    matchLabels:
+      app: devops-tp-api  # Sélectionne le Service ci-dessus... 
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 15s    # Scraping toutes les 15 secondes
+  namespaceSelector:
+    matchNames:
+      - devops-tp

@@ -1,0 +1,83 @@
+---
+# ═══════════════════════════════════════════════════════════════
+#  Ansible Playbook — Déploiement Kubernetes
+#  Appelé par Jenkins après Terraform
+# ═══════════════════════════════════════════════════════════════
+
+- name: "Déploiement de l'API sur Kubernetes (Minikube)"
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    namespace: "devops-tp"
+    app_name: "devops-tp-api"
+    # Ces variables sont passées par Jenkins via -e
+    # docker_image: "username/devops-tp-api"
+    # docker_tag: "42"
+    # build_number: "42"
+
+  tasks:
+
+    # ── 1. Vérifier la connexion au cluster ─────────────────────
+    - name: Vérifier que Minikube est accessible
+      command: kubectl cluster-info
+      register: cluster_info
+      changed_when: false
+
+    - name: Afficher les infos cluster
+      debug:
+        msg: "{{ cluster_info.stdout_lines[0] }}"
+
+    # ── 2. Créer le namespace si absent ─────────────────────────
+    - name: Créer le namespace {{ namespace }}
+      command: kubectl create namespace {{ namespace }}
+      register: ns_result
+      failed_when:
+        - ns_result.rc != 0
+        - '"already exists" not in ns_result.stderr'
+      changed_when: '"created" in ns_result.stdout'
+
+    # ── 3. Mettre à jour l image du Deployment ──────────────────
+    - name: Mettre à jour l'image Docker vers {{ docker_image }}:{{ docker_tag }}
+      command: >
+        kubectl set image deployment/{{ app_name }}
+        api={{ docker_image }}:{{ docker_tag }}
+        --namespace={{ namespace }}
+      register: update_result
+
+    - name: Annoter le déploiement avec le numéro de build
+      command: >
+        kubectl annotate deployment/{{ app_name }}
+        --namespace={{ namespace }}
+        kubernetes.io/change-cause="Jenkins build #{{ build_number }} — image {{ docker_image }}:{{ docker_tag }}"
+        --overwrite
+
+    # ── 4. Attendre le rollout ───────────────────────────────────
+    - name: Attendre que le déploiement soit stable
+      command: >
+        kubectl rollout status deployment/{{ app_name }}
+        --namespace={{ namespace }}
+        --timeout=180s
+      register: rollout_status
+
+    - name: Afficher le statut du rollout
+      debug:
+        msg: "{{ rollout_status.stdout }}"
+
+    # ── 5. Vérifier les pods ─────────────────────────────────────
+    - name: Lister les pods déployés
+      command: kubectl get pods --namespace={{ namespace }} -l app={{ app_name }}
+      register: pods_list
+      changed_when: false
+
+    - name: Afficher les pods
+      debug:
+        msg: "{{ pods_list.stdout_lines }}"
+
+    # ── 6. Appliquer les ressources de monitoring ────────────────
+    - name: Appliquer le ServiceMonitor Prometheus (si disponible)
+      command: >
+        kubectl apply -f k8s/monitoring.yml
+        --namespace={{ namespace }}
+      ignore_errors: true  # Ne pas échouer si Prometheus n'est pas installé

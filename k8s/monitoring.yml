@@ -1,0 +1,108 @@
+# ═══════════════════════════════════════════════════════════════
+#  Exercice 4 — Règles d alerting Prometheus
+#  À appliquer : kubectl apply -f k8s/monitoring.yml -n devops-tp
+# ═══════════════════════════════════════════════════════════════
+
+---
+# ── PrometheusRule — Alertes personnalisées ──────────────────────
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: devops-tp-alerts
+  namespace: devops-tp
+  labels:
+    release: kube-prometheus-stack  # Requis pour que Prometheus charge la règle
+spec:
+  groups:
+    - name: devops-tp-api.rules
+      interval: 30s
+      rules:
+
+        # ── Alerte 1 : Service indisponible > 2 minutes ──────────
+        - alert: DevOpsTPApiDown
+          expr: |
+            absent(up{job="devops-tp-api"} == 1)
+            OR
+            sum(kube_pod_status_ready{namespace="devops-tp", condition="true"}) == 0
+          for: 2m   # Déclenche seulement après 2 minutes continues
+          labels:
+            severity: critical
+            team: devops
+          annotations:
+            summary: "🔴 API DevOps TP indisponible"
+            description: "Aucun pod en état Ready depuis plus de 2 minutes dans le namespace devops-tp."
+            runbook: "Vérifier : kubectl get pods -n devops-tp"
+
+        # ── Alerte 2 : Pod en CrashLoopBackOff ──────────────────
+        - alert: PodCrashLooping
+          expr: |
+            increase(kube_pod_container_status_restarts_total{namespace="devops-tp"}[15m]) > 3
+          for: 1m
+          labels:
+            severity: warning
+          annotations:
+            summary: "⚠️ Pod redémarre trop souvent"
+            description: "Le pod {{ $labels.pod }} a redémarré plus de 3 fois en 15 minutes."
+
+        # ── Alerte 3 : CPU élevé ─────────────────────────────────
+        - alert: HighCPUUsage
+          expr: |
+            rate(container_cpu_usage_seconds_total{namespace="devops-tp", container="api"}[5m]) > 0.4
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "⚠️ CPU élevé sur l'API"
+            description: "Consommation CPU > 40% depuis 5 minutes. Envisager un scale-out."
+
+        # ── Alerte 4 : Taux d erreur HTTP élevé ─────────────────
+        - alert: HighErrorRate
+          expr: |
+            rate(app_requests_total{status=~"5.."}[5m]) /
+            rate(app_requests_total[5m]) > 0.05
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "🔴 Taux d'erreurs HTTP > 5%"
+            description: "Plus de 5% des requêtes retournent une erreur 5xx."
+
+---
+# ── AlertmanagerConfig — Routing des alertes ────────────────────
+apiVersion: monitoring.coreos.com/v1alpha1
+kind: AlertmanagerConfig
+metadata:
+  name: devops-tp-alertmanager
+  namespace: devops-tp
+  labels:
+    release: kube-prometheus-stack
+spec:
+  route:
+    # Route par défaut : logguer dans le receiver 'default'
+    receiver: default-receiver
+    groupBy: ['alertname', 'namespace']
+    groupWait: 30s       # Attendre 30s avant d'envoyer (groupe les alertes)
+    groupInterval: 5m    # Délai entre 2 notifications du même groupe
+    repeatInterval: 1h   # Ne pas re-notifier avant 1h
+    routes:
+      - matchers:
+          - name: severity
+            value: critical
+        receiver: critical-receiver
+
+  receivers:
+    # Receiver "default" : log seulement (aucune config externe requise)
+    - name: default-receiver
+      # Vide = les alertes sont visibles dans l'UI Alertmanager uniquement
+
+    # Receiver "critical" : email (décommenter et configurer SMTP)
+    - name: critical-receiver
+      # emailConfigs:
+      #   - to: 'votre-email@exemple.com'
+      #     from: 'alertmanager@exemple.com'
+      #     smarthost: 'smtp.gmail.com:587'
+      #     authUsername: 'votre-email@gmail.com'
+      #     authPassword:
+      #       name: alertmanager-secret
+      #       key: smtp-password
+      #     requireTLS: true
